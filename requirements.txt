@@ -5,6 +5,28 @@ python==3.13.9  # tested on macOS Tahoe 26.1 (Apple Silicon)
 Pillow==10.4.0
 pytesseract==0.3.13
 
+# Notebook utilities (trace.ipynb)
+pandas
+
+# MachineLearning notebook (MachineLearning/ML.ipynb)
+numpy
+matplotlib
+seaborn
+tqdm
+scikit-learn
+datasets
+seqeval
+
+# OCR comparison notebook (MachineLearning/perbandingan-ocr.ipynb)
+easyocr
+python-doctr[torch]
+certifi
+opencv-python-headless
+
+# ML models (version depends on platform; install a compatible torch build)
+torch
+transformers
+
 # Excel bridge (verified with Microsoft Excel Version 16.102.3 (25110228) downloaded from microsoft.com, not the Mac App Store)
 xlwings==0.30.14
 appscript==1.2.5 ; sys_platform == "darwin"

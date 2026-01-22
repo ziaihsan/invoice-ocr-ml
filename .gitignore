@@ -1,2 +1,59 @@
+# Python bytecode
 __pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.conda/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Build/test caches
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+.tox/
+.nox/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS/editor noise
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Outputs
+result/
+MachineLearning/output/processed_data/
+data/trash/
+
+# Large datasets (keep local)
+data/Full_invoices_dataset/
+
+# Model artifacts (download locally)
+MachineLearning/output/models/**
+!MachineLearning/output/models/**/download-and-delete_me.txt
+MachineLearning/output/models/**/*.zip
+
+# Common model weight formats
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.onnx

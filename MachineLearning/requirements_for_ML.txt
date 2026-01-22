@@ -1,0 +1,24 @@
+# System dependency (install separately): tesseract-ocr
+
+# Core ML/NLP
+torch
+torchvision
+transformers
+datasets
+seqeval
+
+# OCR + CV
+pytesseract
+easyocr
+python-doctr[torch]
+opencv-python-headless
+Pillow
+
+# Data + metrics + viz
+pandas
+numpy
+scikit-learn
+matplotlib
+seaborn
+tqdm
+certifi

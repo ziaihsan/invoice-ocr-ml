@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import logging
+import os
 import pathlib
+import re
 import sys
 import time
 from collections import deque
@@ -21,6 +23,20 @@ except ImportError as exc:  # pragma: no cover - import guard
     raise ImportError(
         "xlwings is not installed. Install it with `pip install xlwings`."
     ) from exc
+
+from ocr_ml_pipeline import (
+    BERT_MODEL_ENV,
+    DEFAULT_BERT_MODEL_DIR,
+    DEFAULT_LAYOUTLM_MODEL_DIR,
+    DEFAULT_MODEL_KIND,
+    DEFAULT_OUTPUT,
+    LAYOUTLM_MODEL_ENV,
+    MODEL_KIND_ENV,
+    MODEL_KINDS,
+    SUPPORTED_EXTENSIONS,
+    run_ocr_pipeline,
+    run_validation_script,
+)
 
 try:  # pragma: no cover - optional macOS dependency
     from appscript.reference import CommandError as AppscriptCommandError
@@ -39,18 +55,13 @@ APPLESCRIPT_ERRORS: Tuple[type[BaseException], ...] = (
     AppscriptEventError,
 )
 
-from ocr_to_csv import (
-    DEFAULT_OUTPUT,
-    SUPPORTED_EXTENSIONS,
-    run_ocr_pipeline,
-    run_validation_script,
-)
-
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parent
 DEFAULT_IMAGES_DIR = PROJECT_ROOT / "data" / "images"
 RESULT_DIR = PROJECT_ROOT / "result"
 LOG_PATH = RESULT_DIR / "excel_rpa.log"
 LOG_SEPARATOR = "=" * 60
+LANG_CODE_PATTERN = re.compile(r"^[A-Za-z0-9_+]+$")
+CLI_MODEL_KINDS = tuple(kind for kind in MODEL_KINDS if kind != "baseline_raw")
 CONTROL_SHEET_NAME = "RPA Control"
 RESULTS_SHEET_NAME = "OCR Results"
 IMAGES_DIR_CELL = "B2"
@@ -59,7 +70,6 @@ RECURSIVE_CELL = "B4"
 VALUE_COLUMNS_CELL = "B5"
 STATUS_CELL = "B7"
 LAST_RUN_CELL = "B8"
-
 
 class _BufferingLogHandler(logging.Handler):
     """Collect log records for a single run so they can be prepended later."""
@@ -205,6 +215,7 @@ class ExcelStreamWriter:
         self.start_address = _range_address(base_range)
         self.header_written = False
         self.header_fields: List[str] = []
+        self._date_column_indices: List[int] = []
         self.data_start_range: xw.Range | None = None
         self.rows_written = 0
 
@@ -214,6 +225,11 @@ class ExcelStreamWriter:
         self.header_fields = ["Nomor", "Nama File"] + list(column_names)
         self.base_range.value = [self.header_fields]
         self.data_start_range = self.base_range.offset(1, 0)
+        self._date_column_indices = [
+            idx
+            for idx, name in enumerate(self.header_fields)
+            if str(name).strip().upper() in {"DATE", "DUE_DATE"}
+        ]
         self.header_written = True
 
     def append_row(self, row: Dict[str, str], column_names: Sequence[str]) -> None:
@@ -223,6 +239,11 @@ class ExcelStreamWriter:
         values = [row.get(field, "") for field in self.header_fields]
         target = self.data_start_range.offset(self.rows_written, 0)
         target.value = [values]
+        for col_idx in self._date_column_indices:
+            try:
+                target.offset(0, col_idx).number_format = "dd-mmm-yyyy"
+            except Exception:
+                pass
         self.rows_written += 1
 
     def finalize(self) -> WriteResult:
@@ -342,11 +363,21 @@ def _resolve_images_dir(value, book: xw.Book | None) -> pathlib.Path:
     return DEFAULT_IMAGES_DIR
 
 
+def _normalize_lang(value: object) -> str:
+    candidate = str(value or "").strip()
+    if not candidate:
+        return "eng"
+    if LANG_CODE_PATTERN.fullmatch(candidate):
+        return candidate
+    LOGGER.warning("Invalid OCR language '%s'; falling back to 'eng'.", candidate)
+    return "eng"
+
+
 def _load_config(sheet: xw.Sheet) -> ExcelRPAConfig:
     book = sheet.book
     images_cell_value = sheet.range(IMAGES_DIR_CELL).value or ""
     images_dir = _resolve_images_dir(images_cell_value, book)
-    lang = str(sheet.range(LANG_CELL).value or "eng").strip() or "eng"
+    lang = _normalize_lang(sheet.range(LANG_CELL).value)
     recursive = _coerce_bool(sheet.range(RECURSIVE_CELL).value)
     columns = _split_columns(sheet.range(VALUE_COLUMNS_CELL).value)
     return ExcelRPAConfig(
@@ -485,6 +516,9 @@ def run_rpa(
     sheet_name: str = RESULTS_SHEET_NAME,
     start_cell: str = "A1",
     status_updates: bool = True,
+    model_kind: str | None = None,
+    bert_model_path: str | pathlib.Path | None = None,
+    layoutlm_model_path: str | pathlib.Path | None = None,
 ) -> pathlib.Path:
     """
     Execute the OCR pipeline using the configuration stored on the control sheet.
@@ -504,6 +538,14 @@ def run_rpa(
     log_handler = _BufferingLogHandler(log_buffer)
     logger.addHandler(log_handler)
     run_started = time.perf_counter()
+    selected_model_kind = model_kind or os.getenv(MODEL_KIND_ENV)
+    if selected_model_kind == "baseline_raw":
+        raise RuntimeError(
+            "Model kind 'baseline_raw' is no longer supported here. "
+            "Use --a for baseline extraction or run rawOCR_rpa.py for raw OCR."
+        )
+    selected_bert_path = bert_model_path or os.getenv(BERT_MODEL_ENV)
+    selected_layoutlm_path = layoutlm_model_path or os.getenv(LAYOUTLM_MODEL_ENV)
     workbook_label = (
         getattr(book, "fullname", None) or getattr(book, "name", None) or "<unknown>"
     )
@@ -511,7 +553,7 @@ def run_rpa(
         ", ".join(config.value_columns) if config.value_columns else "default"
     )
     logger.info(
-        "Starting Excel RPA run | workbook=%s | target_mode=%s | sheet_name=%s | start_cell=%s | status_updates=%s | images_dir=%s | lang=%s | recursive=%s | value_columns=%s",
+        "Starting Excel RPA run | workbook=%s | target_mode=%s | sheet_name=%s | start_cell=%s | status_updates=%s | images_dir=%s | lang=%s | recursive=%s | value_columns=%s | model_kind=%s | bert_model_path=%s | layoutlm_model_path=%s",
         workbook_label,
         target_mode,
         sheet_name,
@@ -521,6 +563,9 @@ def run_rpa(
         config.lang,
         config.recursive,
         value_columns_summary,
+        selected_model_kind or DEFAULT_MODEL_KIND,
+        selected_bert_path or DEFAULT_BERT_MODEL_DIR,
+        selected_layoutlm_path or DEFAULT_LAYOUTLM_MODEL_DIR,
     )
 
     def _maybe_update_status(message: str) -> None:
@@ -596,6 +641,9 @@ def run_rpa(
             recursive=config.recursive,
             value_columns=config.value_columns,
             output_path=DEFAULT_OUTPUT,
+            model_kind=selected_model_kind,
+            bert_model_path=selected_bert_path,
+            layoutlm_model_path=selected_layoutlm_path,
             progress_callback=progress,
             row_callback=row_callback,
         )
@@ -758,11 +806,56 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="off",
         help="Control whether status cells on the control sheet are updated (default 'off' via CLI).",
     )
+    short_model_group = parser.add_mutually_exclusive_group()
+    short_model_group.add_argument(
+        "--a",
+        action="store_true",
+        help="Shortcut: use baseline OCR (Tesseract + regex).",
+    )
+    short_model_group.add_argument(
+        "--b",
+        action="store_true",
+        help="Shortcut: use BERT NER model.",
+    )
+    short_model_group.add_argument(
+        "--c",
+        action="store_true",
+        help="Shortcut: use LayoutLMv3 model.",
+    )
+    parser.add_argument(
+        "--model",
+        choices=tuple(sorted(CLI_MODEL_KINDS)),
+        default=None,
+        help=(
+            "Model to use for extraction: layoutlmv3, bert, baseline, "
+            "or auto (default: layoutlmv3 unless OCR_MODEL_KIND is set)."
+        ),
+    )
+    parser.add_argument(
+        "--bert-model",
+        dest="bert_model",
+        default=None,
+        help="Path to the fine-tuned BERT model directory.",
+    )
+    parser.add_argument(
+        "--layoutlm-model",
+        dest="layoutlm_model",
+        default=None,
+        help="Path to the fine-tuned LayoutLMv3 model directory.",
+    )
     args = parser.parse_args(argv)
     default_cli_sheet = "Sheet1"
     raw_sheet_name = args.sheet_name or default_cli_sheet
     sheet_name = raw_sheet_name.strip() or default_cli_sheet
     start_cell = (args.start_cell or "A1").strip() or "A1"
+    if args.a:
+        selected_model = "baseline"
+    elif args.b:
+        selected_model = "bert"
+    elif args.c:
+        selected_model = "layoutlmv3"
+    else:
+        selected_model = args.model
     try:
         book = _attach_workbook(args.book)
         csv_path = run_rpa(
@@ -771,6 +864,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             sheet_name=sheet_name,
             start_cell=start_cell,
             status_updates=args.status_updates == "on",
+            model_kind=selected_model,
+            bert_model_path=args.bert_model,
+            layoutlm_model_path=args.layoutlm_model,
         )
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
