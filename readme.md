@@ -70,23 +70,7 @@ Model selection:
 Supported image extensions: `.png, .jpg, .jpeg, .tif, .tiff, .bmp`
 
 ## Excel RPA (xlwings)
-Requirement: Microsoft Excel and xlwings.
-
-Control sheet named `RPA Control`:
-- `B2` = images directory or file path
-- `B3` = OCR language (example `eng`)
-- `B4` = recursive (true/false, 1/0, yes/no)
-- `B5` = column list (comma- or semicolon-separated)
-
-Results are written to `OCR Results` (or the active cell, depending on mode).
-
-Run via CLI:
-
-```bash
-python3 excel_rpa.py --book path/to/workbook.xlsm --target sheet --sheet-name "OCR Results" --start-cell A1 --status-updates on --model layoutlmv3
-```
-
-For xlwings macro: the `run_ocr_rpa_macro` function is provided.
+Results are written to the active cell.
 
 ## Dataset and Sampling
 - `data/images` and `data/annotations` are the working set.
